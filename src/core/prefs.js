@@ -23,6 +23,15 @@ import { sanitizeCamera } from "./viewstate.js";
 export const MAX_DESK_WINDOWS = 24;
 
 /**
+ * 最多几张桌面。
+ *
+ * 同 MAX_DESK_WINDOWS 那条：**不是性能上限，是存档上限**。一张桌面 = 一组窗 +
+ * 一个 perPage，十二张按主题分早就够了；不封顶的话，反复「＋ 桌面」能把整份
+ * 偏好撑爆，而写爆存储配额的坏法是"用户调个颜色，桌面全没了"。
+ */
+export const MAX_DESKS = 12;
+
+/**
  * 桌面能记住的窗种类。`card` 是 9-B 的卡片窗；`storyline` 是 9-D 的**结构窗**
  * ——它和前面几种有个根本差别：**它没有文件**，画的是一颗晶体。
  * 所以下面 `sanitizeDesk` 里那条「路径必填」对它不适用（见那里的注释）。
@@ -111,6 +120,55 @@ export function sanitizeDesk(raw) {
   return { windows: out, perPage };
 }
 
+/**
+ * 多张桌面存档的消毒。
+ *
+ * 形状：`{ active: "d1", list: [{ id, name, windows, perPage }] }`。
+ *
+ * ⚠️ 这里同时是**迁移入口**：1.x/2.x 的存档只有一份 `readerDesk`
+ * （`{windows, perPage}`），没有 `list`。认不出 `list` 就把它当成「唯一的那张桌面」，
+ * 升级上来的人不会因为换了形状而丢掉摆了一晚上的窗。
+ *
+ * 三条纪律同 `sanitizeDesk`：认不出的整条丢掉、坏字段退成兜底、**绝不抛**。
+ * 另外多一条**不变量**：返回值永远至少有一张桌面、`active` 永远指向存在的 id。
+ * 下游（reader 那一侧）靠它省掉一堆 `if (!cur)`。
+ */
+export function sanitizeDesks(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const listRaw = Array.isArray(src.list) ? src.list : null;
+
+  // 旧形状：没有 list，但有 windows / perPage —— 当成一张桌面迁过来。
+  const legacy = !listRaw && (src.windows !== undefined || src.perPage !== undefined);
+  const items = listRaw || (legacy ? [{ id: "d1", name: "默认", ...src }] : []);
+
+  const out = [];
+  const seen = new Set();
+  for (const it of items) {
+    if (out.length >= MAX_DESKS) break;
+    const one = it && typeof it === "object" && !Array.isArray(it) ? it : {};
+    const d = sanitizeDesk(one);
+    // id：非空、去重。存档里的 id 是**用户手改不到的**，但截断/合并都可能造出撞号，
+    // 撞了就给一个不撞的——撞号的坏法是「切到 B，切出来的是 A」。
+    let id = toStr(one.id).trim();
+    if (!id || seen.has(id)) {
+      let n = out.length + 1;
+      while (seen.has("d" + n)) n++;
+      id = "d" + n;
+    }
+    seen.add(id);
+    // 名字：空串退回「桌面 N」。**不截断成空**——标签上留白比显示丑名字更难懂。
+    const name = toStr(one.name).trim().slice(0, 24) || "桌面 " + (out.length + 1);
+    out.push({ id, name, windows: d.windows, perPage: d.perPage });
+  }
+
+  // 一张都没有（第一次用 / 存档全坏）也给一张空桌面——下游就不必判空。
+  if (!out.length) out.push({ id: "d1", name: "默认", windows: [], perPage: DESK_PER_PAGE });
+
+  const activeId = toStr(src.active).trim();
+  const active = out.some((d) => d.id === activeId) ? activeId : out[0].id;
+  return { active, list: out };
+}
+
 /** 默认偏好。字段少，但每加一个都要在这里定死默认值——默认值是契约的一部分。 */
 export function defaultPrefs() {
   return {
@@ -127,7 +185,9 @@ export function defaultPrefs() {
     // 它是**偏好**不是视图状态：读一本电子书是跨天的事，这是「我的工作台长什么样」，
     // 不是「我上次看到哪儿」，清视角不该把桌面一起清了。
     // （而且 viewstate 的顶层形状是冻结的：加字段会让它那三处字面量断言当场变红。）
-    readerDesk: { windows: [], perPage: DESK_PER_PAGE },
+    // 3.0 刀 44（多桌面）：从一份 `readerDesk` 变成一份**列表**。
+    // 旧存档由 `sanitizeDesks` 迁移成只有一张的列表，用户无感。
+    readerDesks: { active: "d1", list: [{ id: "d1", name: "默认", windows: [], perPage: DESK_PER_PAGE }] },
     // 3.0 刀 9 第二版：边看边记里「将建在」那一个——卡建到哪个文件夹。
     // **空串 = 跟着文献走**（老行为，也是默认）。用户挑过一次之后就一直用它，
     // 因为「我把卡放这儿」是个跨文献的稳定选择，不是每篇都要重挑的。
@@ -184,7 +244,9 @@ export function sanitizePrefs(raw) {
     // ⚠️ 这是个**白名单**——新字段忘了加在这儿，下一次写盘就被静默丢掉。
     // 加 `readerDesk` 时就是这样：只改 `defaultPrefs` 的话，用户摆完桌面一调
     // 搜索框颜色（那次写盘会走 collectPrefs → sanitizePrefs）桌面就没了。
-    readerDesk: sanitizeDesk(raw.readerDesk),
+    // 多桌面（3.0 刀 44）。`raw.readerDesks` 是现形状；`raw.readerDesk` 是旧形状，
+    // 交给 `sanitizeDesks` 走迁移那一条——**只认一处**，不会出现"新旧两份都能写"。
+    readerDesks: sanitizeDesks(raw.readerDesks || raw.readerDesk),
     // 路径只做 «是字符串、去掉首尾空白»；**不去查它今天还在不在**——
     // 那个判断要问 model，而这里是个纯函数（同 desk 那一条：坏值的代价是
     // 「建卡时报一句找不到目录」，不是崩）。空串照收，它是有意义的那个默认值。

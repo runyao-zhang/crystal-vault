@@ -41,6 +41,17 @@ The reader has two layouts. **Grid** spreads N pages across one screen (for scan
 
 - **The right-hand column tucks away too.** The same button squeezes the notes column out of the way when you want to read wider.
 
+### Multiple desks: one for documents, one for structure
+
+A row of tabs sits in the desk's top-left corner. **Each desktop is a whole arrangement of its own** — switch to it and the windows change; switch back and the previous one is exactly as you left it.
+
+- **＋** creates a desk (up to 12) and drops you straight into renaming it; **double-click a tab** to rename later.
+- The number on a tab is **how many windows are on that desk** (stowed ones don't count).
+- **×** deletes a desk. If it still holds windows, the first click only turns it into **"确认 / confirm"** — click again within three seconds to really delete. There is no native dialog to fall back on here, so it takes two clicks on purpose.
+- Switching, renaming, adding and deleting are all saved immediately — **reopen the reader and your desks are still there**.
+
+Old single-desk saves are **migrated into a desk called "默认 / Default"** the first time you open it; nothing you arranged is lost.
+
 ### ＋ 页: Markdown documents are paginated by line
 
 Each press of 「**＋ 页**」 (Add page) puts the **next slice** of the document on the desk. For a Markdown document a "slice" is a **range of lines** — it picks up at the last window's ending line and runs 40 lines further.

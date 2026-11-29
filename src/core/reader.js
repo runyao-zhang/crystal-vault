@@ -32,7 +32,7 @@ import { treeHtml, readPick, filterTree, countCards, countNodes } from "./treepa
 import { restoreExpanded } from "./crystals.js";
 import { findFloat, openFloat, closeFloat } from "./floatwin.js";
 import { layoutTextLayer } from "./textlayer.js";
-import { sanitizeDesk } from "./prefs.js";
+import { sanitizeDesks, MAX_DESKS } from "./prefs.js";
 import { applyPageZoom, bindPageZoom } from "./pagezoom.js";
 import {
   applyDeskBox,
@@ -687,6 +687,11 @@ export function createReader(ctx, opts = {}) {
   const zoomOut = $("kb-reader-zoomout");
   const zoomVal = $("kb-reader-zoomval");
   const deskEl = $("kb-reader-desk");
+  // 3.0 刀 44：多桌面的标签条。**建一次、永远挂在桌面里**——
+  // `renderDesk()` 会把 deskEl 清空重摆窗，所以它必须在那儿被显式接回去
+  // （见 `renderDesk` 第一行），否则切一次桌面标签条就没了。
+  const deskTabsEl = EL("div", "kb-v13-desk-tabs");
+  deskEl.appendChild(deskTabsEl);
   const deskBtn = $("kb-reader-deskbtn");
   const addPageBtn = $("kb-reader-addpage");
   const dockEl = $("kb-reader-dock");
@@ -1177,9 +1182,24 @@ export function createReader(ctx, opts = {}) {
   //
   // 「能混摆」就落在 `sources` 这张表上：**一份文献一个 source**。网格那边是
   // 「打开新的就把上一份关掉」，桌面这里不行——两扇窗可能正指着两份不同的 PDF。
+  //
+  // ---- 多桌面（3.0 刀 44，用户 11-30）----
+  //
+  // 从「一份 wins」变成「一组桌面，每张各有自己的 wins / perPage」。
+  //
+  // ⚠️ **`wins` 和 `perPage` 是访问器，不是字段**：这一整块有四十来处读写它们
+  //    （加窗、关窗、收纳、落盘、判占用…），逐个改成 `desk.cur.wins` 的话，
+  //    漏一处就是「切了桌面之后有个动作还在动上一张」——而那类 bug 只在
+  //    "桌面上正好有一个窗口"时才现形。访问器让老的调用点一个字都不用改。
+  //
+  // ⚠️ **`desks` 永远至少有一张**（`sanitizeDesks` 保证），`curId` 永远指向存在的
+  //    那张——所以下面的 getter 不需要判空，跟老代码的假设一致。
   const desk = {
     on: false,
-    wins: [],
+    // 先摆一张空桌面垫底：访问器在任何时刻被读到都不能是 `undefined`，
+    // 否则「还没打开过桌面就先读了 wins」那一路会当场抛。
+    desks: [{ id: "d1", name: "默认", wins: [], perPage: DESK_PER_PAGE }],
+    curId: "d1",
     active: null, // 最后点过的那扇（用来把它抬到最上面）
     // 回链该指哪一页：**最近活跃过的**那扇页窗。
     //
@@ -1187,9 +1207,29 @@ export function createReader(ctx, opts = {}) {
     // 于是点第二张卡就再也写不出回链了。这一条是测试抓出来的（第一次写成功、
     // 第二次屏幕上冒出来的是「先点一下你正在读的那扇页窗」）。
     pageId: null,
-    perPage: DESK_PER_PAGE, // markdown 自动分页的默认每页行数（偏好，落盘）
     rt: new Map(), // 窗 id -> { gen }，运行时的东西，不落盘
   };
+
+  /** 当前那张桌面。列表恒非空（`sanitizeDesks` 保证），兜底取第一张。 */
+  function curDesk() {
+    for (const d of desk.desks) if (d.id === desk.curId) return d;
+    return desk.desks[0];
+  }
+
+  // 三个访问器：老的调用点继续写 `desk.wins` / `desk.perPage`，读到的永远是
+  // **当前那张桌面**的。切桌面只改 `curId`，这几处一个字都不用动。
+  Object.defineProperty(desk, "cur", { get: curDesk });
+  Object.defineProperty(desk, "wins", {
+    get: () => curDesk().wins,
+    // 赋值只发生在 `restoreDesk`（整批换掉）。切桌面的路径不碰它——
+    // 每张桌面的 `wins` 是**各自持有**的数组，切过去就是换了个对象。
+    set: (v) => { curDesk().wins = v; },
+  });
+  Object.defineProperty(desk, "perPage", {
+    get: () => curDesk().perPage,
+    set: (v) => { curDesk().perPage = v; },
+  });
+
   let deskSeq = 0;
   let deskZ = 1;
 
@@ -1269,43 +1309,59 @@ export function createReader(ctx, opts = {}) {
    */
   function persistDesk() {
     const p = ctx.state && ctx.state.prefs ? ctx.state.prefs : {};
-    ctx.state.prefs = {
-      ...p,
-      readerDesk: {
-        // `id` / `total` 是运行时的东西，**不落盘**：id 每次恢复重新发，
-        // 存档里带着一串旧 id 只会跟新开的撞上。
-        windows: desk.wins.map((w) => ({
-          kind: w.kind,
-          path: w.path,
-          // 结构窗（3.0 刀 9-D）用这两个：看哪颗晶体 + 相机推到哪儿。
-          // 别的 kind 落盘时是空串 / 默认值，读回来也没人用——但键留着，
-          // 好过让 `sanitizeDesk` 那边到处判 `undefined`。
-          crystal: w.crystal || "",
-          cam: w.cam || { x: 0, y: 0, k: 1 },
-          page: w.page,
-          from: w.from,
-          to: w.to,
-          x: w.x,
-          y: w.y,
-          w: w.w,
-          h: w.h,
-          // 3.0 刀 18 收纳栏。⚠️ 这里和 `prefs.js` 的 `sanitizeDesk` 是**两份
-          // 白名单**，两边都要有——少写一处的症状是「收起来的窗下次打开全冒回
-          // 桌面上」，而磁盘上那份存档看着完全正常（它是被消毒那一步吃掉的）。
-          docked: !!w.docked,
-        })),
-        perPage: desk.perPage,
-      },
+    // `id` / `total` 是窗的运行时东西，**不落盘**：id 每次恢复重新发，
+    // 存档里带着一串旧 id 只会跟新开的撞上。
+    const dumpWins = (wins) =>
+      wins.map((w) => ({
+        kind: w.kind,
+        path: w.path,
+        // 结构窗（3.0 刀 9-D）用这两个：看哪颗晶体 + 相机推到哪儿。
+        // 别的 kind 落盘时是空串 / 默认值，读回来也没人用——但键留着，
+        // 好过让 `sanitizeDesk` 那边到处判 `undefined`。
+        crystal: w.crystal || "",
+        cam: w.cam || { x: 0, y: 0, k: 1 },
+        page: w.page,
+        from: w.from,
+        to: w.to,
+        x: w.x,
+        y: w.y,
+        w: w.w,
+        h: w.h,
+        // 3.0 刀 18 收纳栏。⚠️ 这里和 `prefs.js` 的 `sanitizeDesk` 是**两份
+        // 白名单**，两边都要有——少写一处的症状是「收起来的窗下次打开全冒回
+        // 桌面上」，而磁盘上那份存档看着完全正常（它是被消毒那一步吃掉的）。
+        docked: !!w.docked,
+      }));
+
+    const next = { ...p };
+    // 旧的单桌面字段**从存档里摘掉**：留着它就是第二份真源，两边迟早不一致
+    // （而哪一份对，取决于谁最后写盘，没人查得出来）。迁移已在 sanitizeDesks。
+    delete next.readerDesk;
+    next.readerDesks = {
+      active: curDesk().id,
+      // id / name 是**要落盘**的：切回来认的就是 id，标签上显示的是 name。
+      list: desk.desks.map((d) => ({
+        id: d.id,
+        name: d.name,
+        windows: dumpWins(d.wins),
+        perPage: d.perPage,
+      })),
     };
+    ctx.state.prefs = next;
     if (ctx.savePrefs) ctx.savePrefs();
   }
 
-  /** 从偏好里把桌面摆回来。摆不回来的那些条，已经在 `sanitizeDesk` 里被丢掉了。 */
+  /** 从偏好里把桌面摆回来。摆不回来的那些条，已经在 `sanitizeDesks` 里被丢掉了。 */
   function restoreDesk() {
-    const saved = ctx.state && ctx.state.prefs ? ctx.state.prefs.readerDesk : null;
-    const d = sanitizeDesk(saved);
-    desk.perPage = d.perPage;
-    desk.wins = d.windows.map((w) => ({ ...w, id: "dw" + ++deskSeq, total: 0 }));
+    const saved = ctx.state && ctx.state.prefs ? ctx.state.prefs.readerDesks : null;
+    const d = sanitizeDesks(saved);
+    desk.desks = d.list.map((one) => ({
+      id: one.id,
+      name: one.name,
+      perPage: one.perPage,
+      wins: one.windows.map((w) => ({ ...w, id: "dw" + ++deskSeq, total: 0 })),
+    }));
+    desk.curId = d.active;
   }
 
   /** 标题栏里那截「这份文献的哪一部分」。按 kind 分派。 */
@@ -2600,11 +2656,168 @@ export function createReader(ctx, opts = {}) {
   /** 按模型把桌面整个重建一遍（切进来、恢复存档时用）。 */
   function renderDesk() {
     deskEl.textContent = "";
+    // 标签条是**常驻元素**，清空之后必须接回来——它不在 `desk.wins` 里，
+    // 下面两个循环不会碰它。漏了这一行的症状是「切一次桌面，标签条就消失」。
+    deskEl.appendChild(deskTabsEl);
     // 收在收纳栏里的那些**不摆上桌**（3.0 刀 18）：收纳 = 收起来了，重开阅读器
     // 它们该还在栏里，而不是自己冒回桌面上。栏那边由 `refreshDock` 画。
     for (const w of desk.wins) if (!w.docked) buildDeskWin(w);
     for (const w of desk.wins) if (!w.docked) mountDeskWin(w);
     refreshDeskUi();
+  }
+
+  // ---- 多桌面的标签条（3.0 刀 44，用户 11-30）----
+  //
+  // 只有四件事：**切 / 加 / 改名 / 删**。没有拖拽排序——这一刀要解决的是
+  // 「一张桌面摆不下」，排序是另一套（拖动、命中、落点）的工程量，先把账算清。
+  //
+  // ⚠️ 切桌面**不重排窗**：每张桌面的 `wins` 是各自持有的数组，切过去只是
+  //    `curId` 换了个值，然后整屏重建。位置早就写在 live 模型上了（拖动每一帧
+  //    都写回），不需要在这里再收一次。
+  let tabArmTimer = 0;
+
+  function refreshDeskTabs() {
+    deskTabsEl.textContent = "";
+    // 桌面没开就整条不建：顶栏那颗「桌面」都没按，给人看一排桌面名只会占地方。
+    if (!desk.on) return;
+    const cur = curDesk().id;
+    for (const d of desk.desks) {
+      const on = d.id === cur;
+      const t = EL("button", "kb-v13-desk-tab" + (on ? " on" : ""));
+      t.type = "button";
+      t.dataset.id = d.id;
+      t.setAttribute("aria-pressed", on ? "true" : "false");
+      t.title = d.name + "（双击改名）";
+      t.append(EL("span", "kb-v13-desk-tab-name", d.name));
+      // 窗数只数**摆着的**：收进收纳栏的不算——栏是另一个维度，算进来的话
+      // 标签上那个数会和"桌面上数得出来的窗"对不上，用户会以为丢了窗。
+      const n = d.wins.filter((w) => !w.docked).length;
+      if (n) t.append(EL("span", "kb-v13-desk-tab-count", String(n)));
+      t.addEventListener("click", () => switchDesk(d.id));
+      t.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        startRenameDesk(d.id);
+      });
+      // 删除只在**多于一张**时出现。桌上有窗的，第一次点只是「上膛」——
+      // 这里没有 window.confirm 可用（Obsidian 面板里主题会把它吞掉），
+      // 所以用「点两下、3 秒自己卸弹」代替。
+      if (desk.desks.length > 1) {
+        const x = EL("span", "kb-v13-desk-tab-x", "×");
+        x.title = "删掉这张桌面";
+        x.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (x.dataset.armed === "1" || !d.wins.length) {
+            removeDesk(d.id);
+            return;
+          }
+          clearTimeout(tabArmTimer);
+          x.dataset.armed = "1";
+          x.textContent = "确认";
+          x.classList.add("armed");
+          tabArmTimer = setTimeout(() => {
+            x.dataset.armed = "";
+            x.textContent = "×";
+            x.classList.remove("armed");
+          }, 3000);
+        });
+        t.append(x);
+      }
+      deskTabsEl.append(t);
+    }
+    const add = EL("button", "kb-v13-desk-tab-add", "＋");
+    add.type = "button";
+    add.title = "新建一张桌面（最多 " + MAX_DESKS + " 张）";
+    add.disabled = desk.desks.length >= MAX_DESKS;
+    add.addEventListener("click", () => addDesk());
+    deskTabsEl.append(add);
+  }
+
+  function switchDesk(id) {
+    if (!id || id === curDesk().id) return;
+    if (!desk.desks.some((d) => d.id === id)) return;
+    desk.curId = id;
+    // `active` / `pageId` 都是**指向具体窗**的 id，只对原来那张桌面有意义。
+    // 不清的话，切过去之后「回链该指哪一页」会指向一张不在眼前的窗。
+    desk.active = null;
+    desk.pageId = null;
+    renderDesk();
+    persistDesk();
+  }
+
+  function addDesk() {
+    if (desk.desks.length >= MAX_DESKS) return;
+    let n = desk.desks.length + 1;
+    const used = new Set(desk.desks.map((d) => d.id));
+    let id = "d" + n;
+    while (used.has(id)) id = "d" + ++n;
+    desk.desks.push({ id, name: "桌面 " + desk.desks.length, wins: [], perPage: DESK_PER_PAGE });
+    desk.curId = id;
+    desk.active = null;
+    desk.pageId = null;
+    renderDesk();
+    persistDesk();
+    // 新建完直接进改名态：默认名只是占位，「这一桌是干什么的」得让他自己写。
+    startRenameDesk(id);
+  }
+
+  function startRenameDesk(id) {
+    const tab = deskTabsEl.querySelector('.kb-v13-desk-tab[data-id="' + id + '"]');
+    const d = desk.desks.find((x) => x.id === id);
+    const nameEl = tab && tab.querySelector(".kb-v13-desk-tab-name");
+    if (!d || !nameEl) return;
+    const input = doc.createElement("input");
+    input.type = "text";
+    input.className = "kb-v13-desk-tab-in";
+    input.value = d.name;
+    input.maxLength = 24;
+    input.setAttribute("aria-label", "桌面名");
+    let done = false;
+    const commit = (save) => {
+      if (done) return; // blur 会跟着 Enter/Esc 一起到，不挡住就是提交两次
+      done = true;
+      const v = String(input.value || "").trim().slice(0, 24);
+      // 空串 = **不改名**，不是「改成一个空名字」——标签上留白比保留旧名更难懂。
+      if (save && v) d.name = v;
+      refreshDeskTabs();
+      if (save && v) persistDesk();
+    };
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); commit(true); }
+      else if (e.key === "Escape") { e.preventDefault(); commit(false); }
+    });
+    input.addEventListener("blur", () => commit(true));
+    nameEl.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
+  function removeDesk(id) {
+    if (desk.desks.length <= 1) return; // 最后一张不许删：删光了就没地方摆窗
+    const i = desk.desks.findIndex((d) => d.id === id);
+    if (i < 0) return;
+    const d = desk.desks[i];
+    const wasCur = curDesk().id === id;
+    // 这桌上的窗要**逐个还资源**：`sources` 表里那份文献/图可能还有别的窗指着，
+    // 但结构窗那几个 `embed` 必须显式销毁（同 `removeDeskWin` 那条：
+    // 它内部有挂在 document 上的监听，元素没了监听还在）。
+    for (const w of d.wins) {
+      const rt = desk.rt.get(w.id);
+      if (rt && rt.embed) rt.embed.destroy();
+      desk.rt.delete(w.id);
+      if (w.path) releaseSource(w.path);
+    }
+    desk.desks.splice(i, 1);
+    if (wasCur) {
+      desk.curId = desk.desks[0].id;
+      desk.active = null;
+      desk.pageId = null;
+      renderDesk();
+    } else {
+      refreshDeskTabs();
+    }
+    persistDesk();
   }
 
   function refreshDeskUi() {
@@ -2621,7 +2834,14 @@ export function createReader(ctx, opts = {}) {
     // 收口在这儿：凡是「窗的名单变了」「某扇窗收进/拿出了」的路径都会走到
     // `refreshDeskUi`，栏跟着重画一遍就不会有落后于模型的时候。
     refreshDock();
+    // 多桌面标签条同一条道理：加窗/关窗会改窗数，切桌面会改高亮——
+    // 都收在这儿，省得在每个入口各记一次。
+    refreshDeskTabs();
   }
+
+  // 「这一趟恢复过没有」——见 `setDeskMode` 里那段注释。放在模块级是因为
+  // 它描述的是**这一份阅读器实例**的生命周期，不是某张桌面的属性。
+  let deskRestored = false;
 
   function setDeskMode(on) {
     const next = !!on;
@@ -2630,7 +2850,14 @@ export function createReader(ctx, opts = {}) {
     if (desk.on) {
       refreshDeskUi(); // 先让桌面显形，不然量到的是 0×0，窗会摆到屏幕外去
       // 关掉再打开要回到你摆的那个样子（用户选的「要记住」）。
-      if (!desk.wins.length) restoreDesk();
+      //
+      // ⚠️ 多桌面之后判据**必须从「这张桌空不空」换成「这一趟恢复过没有」**：
+      //    用户新建一张空桌面、切过去、再切回来，按老判据会从存档里整个重读，
+      //    把别桌上刚摆好的东西一起冲掉（它们可能还没落盘）。
+      if (!deskRestored) {
+        restoreDesk();
+        deskRestored = true;
+      }
       if (desk.wins.length) {
         renderDesk();
       } else if (st.doc) {

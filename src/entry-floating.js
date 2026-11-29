@@ -146,9 +146,20 @@ function seedFor(role, seed, cardPath) {
     const prefs = { ...(base.prefs || {}) };
     const w = Math.max(1200, (globalThis.innerWidth || 1000) + 400);
     const h = Math.max(900, (globalThis.innerHeight || 700) + 400);
-    prefs.readerDesk = {
-      windows: [{ kind: "card", path: cardPath, crystal: "", cam: null, page: 1, from: 1, to: 1, x: 0, y: 0, w, h, docked: false }],
+    // 3.0 刀 44：存档形状改成**平面列表**。这里只播一张桌面、一扇窗
+    // （卡片窗不需要多桌面），所以直接写 `list[0]` 就够——但形状必须和新的一样，
+    // 否则 `sanitizeDesks` 会把它当旧形状迁移，`name` 之类的字段对不上。
+    prefs.readerDesks = {
+      active: "d1",
+      list: [
+        {
+          id: "d1",
+          name: "默认",
+          windows: [{ kind: "card", path: cardPath, crystal: "", cam: null, page: 1, from: 1, to: 1, x: 0, y: 0, w, h, docked: false }],
+        },
+      ],
     };
+    delete prefs.readerDesk;
     return { ...base, prefs };
   }
 
