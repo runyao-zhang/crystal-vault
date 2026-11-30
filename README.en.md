@@ -43,11 +43,11 @@ The reader has two layouts. **Grid** spreads N pages across one screen (for scan
 
 ### Multiple desks: one for documents, one for structure
 
-A row of tabs sits in the desk's top-left corner. **Each desktop is a whole arrangement of its own** — switch to it and the windows change; switch back and the previous one is exactly as you left it.
+A 「**多桌面 / Desks**」 button in the top bar (just left of the card-folder picker) opens a list. **Each entry is a whole arrangement of its own** — switch to it and the windows change; switch back and the previous one is exactly as you left it.
 
-- **＋** creates a desk (up to 12) and drops you straight into renaming it; **double-click a tab** to rename later.
-- The number on a tab is **how many windows are on that desk** (stowed ones don't count).
-- **×** deletes a desk. If it still holds windows, the first click only turns it into **"确认 / confirm"** — click again within three seconds to really delete. There is no native dialog to fall back on here, so it takes two clicks on purpose.
+- The current desk is marked **✓**; the number at the end of a row is **how many windows are on that desk** (stowed ones don't count).
+- **＋ 新建桌面 / New desk** (up to 12) drops you straight into renaming it.
+- **重命名当前桌面 / Rename** and **删除当前桌面 / Delete** act on the current desk. If it still holds windows, delete takes **two clicks** — the first turns it into "确认删除 / confirm", and it reverts by itself after three seconds.
 - Switching, renaming, adding and deleting are all saved immediately — **reopen the reader and your desks are still there**.
 
 Old single-desk saves are **migrated into a desk called "默认 / Default"** the first time you open it; nothing you arranged is lost.

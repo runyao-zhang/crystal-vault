@@ -381,6 +381,12 @@ export function createReader(ctx, opts = {}) {
     // **显示的是最后一段**（`paintTargetFolder` 走 `shortFolder`，它本来就只取
     // 末尾那段）：顶栏这一行已经十几颗按钮了，摆全路径会把整行挤到换行。
     // 全路径在 `title` 里，悬停就看得到。
+    // 3.0 刀 45（用户 11-30）：多桌面。**挂在「将建在」左边**——它管的是
+    // 「这一桌摆的是哪一套」，和「卡建到哪儿」同属"这一屏怎么用"，排在前面顺手。
+    // 下拉本体不在这儿（同「文件改动」：顶栏 `overflow:hidden` 会把它裁掉），
+    // 见顶栏后面那段。
+    '<button type="button" class="kb-v13-reader-nav" id="kb-reader-desksbtn" aria-expanded="false"' +
+    ' title="多桌面：一桌文献、一桌结构，切过去换一整套窗">多桌面</button>' +
     '<span class="kb-v13-reader-target">' +
     '<span class="kb-v13-reader-target-lab">将建在</span>' +
     '<button type="button" class="kb-v13-reader-target-pick" id="kb-reader-target"' +
@@ -503,6 +509,10 @@ export function createReader(ctx, opts = {}) {
     '<button type="button" class="kb-v13-filemenu-item" id="kb-reader-fo-renamecard">重命名卡片</button>' +
     '<button type="button" class="kb-v13-filemenu-item" id="kb-reader-fo-renamecrystal">重命名晶体</button>' +
     "</div>" +
+    // 3.0 刀 45：多桌面的下拉。**内容每次打开时现建**（张数是活的），
+    // 所以这里只放一个空壳；样式直接复用 `.kb-v13-reader-filemenu`
+    // ——浮层的行为（挂载点、placeUnder、点外面收起来）跟「文件改动」同一条。
+    '<div class="kb-v13-reader-filemenu kb-v13-reader-desksmenu" id="kb-reader-desksmenu"></div>' +
     // 「更多」里面那一摊（卡片名 / 概念 / 来源 / 将建在）。常驻会让人以为
     // 得填完才能存，所以收在一颗按钮后面。
     '<div class="kb-v13-reader-morebox" id="kb-reader-morebox">' +
@@ -687,11 +697,10 @@ export function createReader(ctx, opts = {}) {
   const zoomOut = $("kb-reader-zoomout");
   const zoomVal = $("kb-reader-zoomval");
   const deskEl = $("kb-reader-desk");
-  // 3.0 刀 44：多桌面的标签条。**建一次、永远挂在桌面里**——
-  // `renderDesk()` 会把 deskEl 清空重摆窗，所以它必须在那儿被显式接回去
-  // （见 `renderDesk` 第一行），否则切一次桌面标签条就没了。
-  const deskTabsEl = EL("div", "kb-v13-desk-tabs");
-  deskEl.appendChild(deskTabsEl);
+  // 3.0 刀 45：多桌面改成顶栏的下拉（用户 11-30：「放在顶栏将建在的左边」，
+  // 「弄一个像文件改动那样的多选框，顶层名：多桌面」）。
+  const desksBtn = $("kb-reader-desksbtn");
+  const desksMenuEl = $("kb-reader-desksmenu");
   const deskBtn = $("kb-reader-deskbtn");
   const addPageBtn = $("kb-reader-addpage");
   const dockEl = $("kb-reader-dock");
@@ -2656,9 +2665,6 @@ export function createReader(ctx, opts = {}) {
   /** 按模型把桌面整个重建一遍（切进来、恢复存档时用）。 */
   function renderDesk() {
     deskEl.textContent = "";
-    // 标签条是**常驻元素**，清空之后必须接回来——它不在 `desk.wins` 里，
-    // 下面两个循环不会碰它。漏了这一行的症状是「切一次桌面，标签条就消失」。
-    deskEl.appendChild(deskTabsEl);
     // 收在收纳栏里的那些**不摆上桌**（3.0 刀 18）：收纳 = 收起来了，重开阅读器
     // 它们该还在栏里，而不是自己冒回桌面上。栏那边由 `refreshDock` 画。
     for (const w of desk.wins) if (!w.docked) buildDeskWin(w);
@@ -2666,70 +2672,104 @@ export function createReader(ctx, opts = {}) {
     refreshDeskUi();
   }
 
-  // ---- 多桌面的标签条（3.0 刀 44，用户 11-30）----
+  // ---- 多桌面：顶栏那颗「多桌面」下拉（3.0 刀 45，用户 11-30）----
   //
-  // 只有四件事：**切 / 加 / 改名 / 删**。没有拖拽排序——这一刀要解决的是
-  // 「一张桌面摆不下」，排序是另一套（拖动、命中、落点）的工程量，先把账算清。
+  // 第一版做成了浮在桌面左上角的一排标签，用户当场否掉：「应该放在顶栏将建在
+  // 的左边」+「弄一个像文件改动那样的多选框，顶层名：多桌面」。
   //
-  // ⚠️ 切桌面**不重排窗**：每张桌面的 `wins` 是各自持有的数组，切过去只是
-  //    `curId` 换了个值，然后整屏重建。位置早就写在 live 模型上了（拖动每一帧
-  //    都写回），不需要在这里再收一次。
-  let tabArmTimer = 0;
+  // 所以这一版彻底跟着「文件改动」走：**一颗顶栏按钮 + 一个浮层菜单**，
+  // 菜单内容每次打开时现建（张数是活的）。位置走 `placeUnder` 现算，
+  // 理由与那条一样：顶栏会换行，CSS 里写死 `top` 在窄窗里就是错的。
+  //
+  // 菜单里四件事：**切 / 新建 / 重命名当前 / 删除当前**。没有拖拽排序——
+  // 这一刀要解决的是「一张桌面摆不下」，排序是另一套（拖动、命中、落点）的活。
+  let deskArmTimer = 0;
+  // 重命名态：值是「提交函数」，没有输入框时是 null。菜单要关/要重建时先调它，
+  // 否则用户打到一半的名字会被 `textContent = ""` 直接冲掉。
+  let deskRenameCommit = null;
 
-  function refreshDeskTabs() {
-    deskTabsEl.textContent = "";
-    // 桌面没开就整条不建：顶栏那颗「桌面」都没按，给人看一排桌面名只会占地方。
-    if (!desk.on) return;
-    const cur = curDesk().id;
+  function refreshDeskMenu() {
+    if (deskRenameCommit) return; // 输入框开着：重建会把打了一半的字冲掉
+    desksMenuEl.textContent = "";
+    const cur = curDesk();
     for (const d of desk.desks) {
-      const on = d.id === cur;
-      const t = EL("button", "kb-v13-desk-tab" + (on ? " on" : ""));
-      t.type = "button";
-      t.dataset.id = d.id;
-      t.setAttribute("aria-pressed", on ? "true" : "false");
-      t.title = d.name + "（双击改名）";
-      t.append(EL("span", "kb-v13-desk-tab-name", d.name));
+      const on = d.id === cur.id;
+      const row = EL("button", "kb-v13-filemenu-item kb-v13-desksmenu-item" + (on ? " on" : ""));
+      row.type = "button";
+      row.dataset.id = d.id;
+      row.setAttribute("aria-pressed", on ? "true" : "false");
+      // 「✓」只在当前那张上出现：这一列是**单选**，没有标记会让人以为一张都没选中。
+      row.append(EL("span", "kb-v13-desksmenu-mark", on ? "✓" : ""));
+      row.append(EL("span", "kb-v13-desksmenu-name", d.name));
       // 窗数只数**摆着的**：收进收纳栏的不算——栏是另一个维度，算进来的话
-      // 标签上那个数会和"桌面上数得出来的窗"对不上，用户会以为丢了窗。
+      // 这个数会和"桌面上数得出来的窗"对不上，用户会以为丢了窗。
       const n = d.wins.filter((w) => !w.docked).length;
-      if (n) t.append(EL("span", "kb-v13-desk-tab-count", String(n)));
-      t.addEventListener("click", () => switchDesk(d.id));
-      t.addEventListener("dblclick", (e) => {
-        e.preventDefault();
-        startRenameDesk(d.id);
+      if (n) row.append(EL("span", "kb-v13-desksmenu-count", String(n)));
+      row.title = on ? "当前这张" : "切到「" + d.name + "」";
+      row.addEventListener("click", () => {
+        switchDesk(d.id);
+        setDeskMenu(false);
       });
-      // 删除只在**多于一张**时出现。桌上有窗的，第一次点只是「上膛」——
-      // 这里没有 window.confirm 可用（Obsidian 面板里主题会把它吞掉），
-      // 所以用「点两下、3 秒自己卸弹」代替。
-      if (desk.desks.length > 1) {
-        const x = EL("span", "kb-v13-desk-tab-x", "×");
-        x.title = "删掉这张桌面";
-        x.addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (x.dataset.armed === "1" || !d.wins.length) {
-            removeDesk(d.id);
-            return;
-          }
-          clearTimeout(tabArmTimer);
-          x.dataset.armed = "1";
-          x.textContent = "确认";
-          x.classList.add("armed");
-          tabArmTimer = setTimeout(() => {
-            x.dataset.armed = "";
-            x.textContent = "×";
-            x.classList.remove("armed");
-          }, 3000);
-        });
-        t.append(x);
-      }
-      deskTabsEl.append(t);
+      desksMenuEl.append(row);
     }
-    const add = EL("button", "kb-v13-desk-tab-add", "＋");
+
+    desksMenuEl.append(EL("div", "kb-v13-desksmenu-sep"));
+
+    const add = EL("button", "kb-v13-filemenu-item", "＋ 新建桌面");
     add.type = "button";
-    add.title = "新建一张桌面（最多 " + MAX_DESKS + " 张）";
     add.disabled = desk.desks.length >= MAX_DESKS;
     add.addEventListener("click", () => addDesk());
-    deskTabsEl.append(add);
+    desksMenuEl.append(add);
+
+    const ren = EL("button", "kb-v13-filemenu-item", "重命名当前桌面");
+    ren.type = "button";
+    ren.addEventListener("click", () => startRenameDesk(cur.id));
+    desksMenuEl.append(ren);
+
+    if (desk.desks.length > 1) {
+      const del = EL("button", "kb-v13-filemenu-item kb-v13-desksmenu-del", "删除当前桌面");
+      del.type = "button";
+      // 桌上有窗时第一次点只是「上膛」——菜单里没有系统 confirm 可用
+      // （Obsidian 面板里主题会把它吞掉），用「再点一次、3 秒自己卸弹」代替。
+      del.addEventListener("click", () => {
+        if (cur.wins.length && del.dataset.armed !== "1") {
+          clearTimeout(deskArmTimer);
+          del.dataset.armed = "1";
+          del.textContent = "确认删除「" + cur.name + "」？";
+          deskArmTimer = setTimeout(() => {
+            del.dataset.armed = "";
+            del.textContent = "删除当前桌面";
+          }, 3000);
+          return;
+        }
+        removeDesk(cur.id);
+        setDeskMenu(false);
+      });
+      desksMenuEl.append(del);
+    }
+  }
+
+  function setDeskMenu(on) {
+    const next = !!on;
+    if (next) {
+      refreshDeskMenu();
+      desksMenuEl.classList.add("open");
+      desksBtn.setAttribute("aria-expanded", "true");
+      desksBtn.classList.add("kb-v13-reader-nav-on");
+      // ⚠️ 必须在加完 `.open` 之后量，否则 `offsetWidth` 是 0，菜单会被推到容器外
+      placeUnder(desksMenuEl, desksBtn);
+    } else {
+      // 关之前先把改名提交掉：直接清 DOM 的话，打了一半的名字就没了，
+      // 而用户按下的是"点别处"，不是"取消"。
+      if (deskRenameCommit) deskRenameCommit(true);
+      desksMenuEl.classList.remove("open");
+      desksBtn.setAttribute("aria-expanded", "false");
+      desksBtn.classList.remove("kb-v13-reader-nav-on");
+    }
+  }
+
+  function hideDeskMenu() {
+    setDeskMenu(false);
   }
 
   function switchDesk(id) {
@@ -2742,6 +2782,8 @@ export function createReader(ctx, opts = {}) {
     desk.pageId = null;
     renderDesk();
     persistDesk();
+    // 菜单还开着（从菜单里点的）就跟着换 ✓ 和窗数。
+    if (desksMenuEl.classList.contains("open")) refreshDeskMenu();
   }
 
   function addDesk() {
@@ -2756,31 +2798,35 @@ export function createReader(ctx, opts = {}) {
     desk.pageId = null;
     renderDesk();
     persistDesk();
+    if (desksMenuEl.classList.contains("open")) refreshDeskMenu();
     // 新建完直接进改名态：默认名只是占位，「这一桌是干什么的」得让他自己写。
     startRenameDesk(id);
   }
 
+  /** 菜单里那一行原地变成输入框（不弹窗：这个面板里没有可用的 prompt/confirm）。 */
   function startRenameDesk(id) {
-    const tab = deskTabsEl.querySelector('.kb-v13-desk-tab[data-id="' + id + '"]');
     const d = desk.desks.find((x) => x.id === id);
-    const nameEl = tab && tab.querySelector(".kb-v13-desk-tab-name");
+    const row = desksMenuEl.querySelector('.kb-v13-desksmenu-item[data-id="' + id + '"]');
+    const nameEl = row && row.querySelector(".kb-v13-desksmenu-name");
     if (!d || !nameEl) return;
     const input = doc.createElement("input");
     input.type = "text";
-    input.className = "kb-v13-desk-tab-in";
+    input.className = "kb-v13-desksmenu-in";
     input.value = d.name;
     input.maxLength = 24;
     input.setAttribute("aria-label", "桌面名");
-    let done = false;
     const commit = (save) => {
-      if (done) return; // blur 会跟着 Enter/Esc 一起到，不挡住就是提交两次
-      done = true;
+      if (!deskRenameCommit) return; // blur 会跟着 Enter/Esc 一起到，挡住重复提交
+      deskRenameCommit = null;
       const v = String(input.value || "").trim().slice(0, 24);
-      // 空串 = **不改名**，不是「改成一个空名字」——标签上留白比保留旧名更难懂。
-      if (save && v) d.name = v;
-      refreshDeskTabs();
-      if (save && v) persistDesk();
+      // 空串 = **不改名**，不是「改成一个空名字」——菜单里留一行空白更难懂。
+      if (save && v && v !== d.name) {
+        d.name = v;
+        persistDesk();
+      }
+      refreshDeskMenu();
     };
+    deskRenameCommit = commit;
     input.addEventListener("click", (e) => e.stopPropagation());
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -2814,8 +2860,8 @@ export function createReader(ctx, opts = {}) {
       desk.active = null;
       desk.pageId = null;
       renderDesk();
-    } else {
-      refreshDeskTabs();
+    } else if (desksMenuEl.classList.contains("open")) {
+      refreshDeskMenu();
     }
     persistDesk();
   }
@@ -2834,9 +2880,10 @@ export function createReader(ctx, opts = {}) {
     // 收口在这儿：凡是「窗的名单变了」「某扇窗收进/拿出了」的路径都会走到
     // `refreshDeskUi`，栏跟着重画一遍就不会有落后于模型的时候。
     refreshDock();
-    // 多桌面标签条同一条道理：加窗/关窗会改窗数，切桌面会改高亮——
-    // 都收在这儿，省得在每个入口各记一次。
-    refreshDeskTabs();
+    // 多桌面菜单同一条道理：加窗/关窗会改窗数，切桌面会改 ✓——
+    // 都收在这儿，省得在每个入口各记一次。**只重画"已经开着"的那种**：
+    // 没开的菜单下次打开会现建，先建一遍纯属白做。
+    if (desksMenuEl.classList.contains("open")) refreshDeskMenu();
   }
 
   // 「这一趟恢复过没有」——见 `setDeskMode` 里那段注释。放在模块级是因为
@@ -4951,6 +4998,14 @@ export function createReader(ctx, opts = {}) {
   });
   // 点菜单里的东西不该被"点别处"那条顺手收掉——它自己会收（见 `pickFromMenu`）。
   fileMenuEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+  // 3.0 刀 45：多桌面那颗，同一条开合规则（点它就切，点别处就收）。
+  desksBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setDeskMenu(!desksMenuEl.classList.contains("open"));
+  });
+  // ⚠️ 不豁免的话，点菜单里那一行会先被"点别处"收掉，行自己的 click 就落不到
+  // ——表现是"点一下换了桌面，菜单却先闪一下"。改名输入框也在里面，同理。
+  desksMenuEl.addEventListener("pointerdown", (e) => e.stopPropagation());
   // 「新建卡片」那颗是个开关：摊开 / 收起。
   newCardBtn.addEventListener("click", () => setCompose(!composeEl.classList.contains("on")));
   // 「更多」——卡片名 / 概念 / 来源 / 将建在（用户 10-07 选的那一档）。
@@ -5093,6 +5148,11 @@ export function createReader(ctx, opts = {}) {
       const inMenu =
         t && t.closest && (t.closest("#kb-reader-filemenu") || t.closest("#kb-reader-fileops"));
       if (!inMenu) hideFileMenu();
+      // 3.0 刀 45：多桌面那个下拉同一条规矩——**按钮自己豁免**，
+      // 否则点它是「先被这一下收掉、再被自己的 click 打开」，永远关不上。
+      const inDesks =
+        t && t.closest && (t.closest("#kb-reader-desksmenu") || t.closest("#kb-reader-desksbtn"));
+      if (!inDesks) hideDeskMenu();
       // ⚠️ **「新建卡片」那个框故意不在这里收**。框里可能已经有半句话，
       // 用户点一下 PDF 是想接着读、不是想扔掉刚打的字。关它只有两条路：
       // 再点一次那颗按钮，或者把它存下去。
